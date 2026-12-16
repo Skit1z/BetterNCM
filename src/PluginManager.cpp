@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <set>
 #include "PluginManager.h"
 
 #include <utils/utils.h>
@@ -117,6 +118,8 @@ void from_json(const nlohmann::json& j, PluginManifest& p) {
 							hijack_action_json.at("code").get<std::string>()
 							};
 					}
+
+					throw std::runtime_error("Unsupported hijack action type: " + type);
 				};
 
 				if (url_it->is_object()) {
@@ -217,67 +220,88 @@ void PluginManager::loadRuntime() {
 	packedPlugins = loadInPath(datapath + L"/plugins_runtime");
 }
 
+namespace {
+	bool isFileLocked(const fs::path& filePath) {
+		if (!fs::exists(filePath)) return false;
+		HANDLE hFile = CreateFileW(
+			filePath.wstring().c_str(),
+			GENERIC_WRITE,
+			0,
+			nullptr,
+			OPEN_EXISTING,
+			FILE_ATTRIBUTE_NORMAL,
+			nullptr
+		);
+		if (hFile == INVALID_HANDLE_VALUE) {
+			const DWORD err = GetLastError();
+			return err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION || err == ERROR_ACCESS_DENIED;
+		}
+		CloseHandle(hFile);
+		return false;
+	}
+
+	bool isNativePluginLocked(const fs::path& pluginDir, const std::string& nativePlugin) {
+		if (nativePlugin.empty() || nativePlugin[0] == '\0') return false;
+		const fs::path basePath = pluginDir / nativePlugin;
+		const fs::path x64Path = pluginDir / fs::path(nativePlugin).parent_path() / (fs::path(nativePlugin).filename().string() + ".x64.dll");
+		return isFileLocked(basePath) || isFileLocked(x64Path);
+	}
+
+	std::string computePluginStamp(const fs::path& pluginZipPath) {
+		std::error_code ec;
+		const auto fsize = fs::file_size(pluginZipPath, ec);
+		if (ec) return "";
+		const auto ftime = fs::last_write_time(pluginZipPath, ec);
+		if (ec) return "";
+		return std::to_string(fsize) + ":" + std::to_string(ftime.time_since_epoch().count());
+	}
+}
+
 void PluginManager::extractPackedPlugins() {
 	util::write_file_text(datapath + L"/PLUGIN_EXTRACTING_LOCK.lock", "");
 
 	const auto disable_list = PluginManager::getDisableList();
-
-	if (fs::exists(datapath + L"/plugins_runtime")) {
-		for (auto file : fs::directory_iterator(datapath + L"/plugins_runtime")) {
-			try {
-				PluginManifest manifest;
-				auto modManifest = nlohmann::json::parse(util::read_to_string(file.path() / "manifest.json"));
-				modManifest.get_to(manifest);
-
-				if (manifest.native_plugin[0] == '\0')
-					remove_all(file.path());
-				else {
-					std::error_code ec;
-					fs::remove(file.path() / manifest.native_plugin, ec);
-					if (ec.value() == 0)remove_all(file.path());
-				}
-			}
-			catch (std::exception& e) {
-				remove_all(file.path());
-			}
-		}
-	}
-
 	fs::create_directories(datapath + L"/plugins_runtime");
 	static const bool isNCM3 = util::getNCMExecutableVersion().major == 3;
+
+	std::set<std::string> activeSlugs;
 
 	for (auto file : fs::directory_iterator(datapath + L"/plugins")) {
 		BNString path = file.path().wstring();
 		if (path.endsWith(L".plugin")) {
 			try {
-
 				PluginManifest manifest;
 
-				const auto extractPlugin = [&]() {
-					if(fs::exists(datapath.utf8() + "/plugins_runtime/tmp")) 
-						fs::remove_all(datapath.utf8() + "/plugins_runtime/tmp");
-					
+				const auto readManifest = [&]() {
 					const auto zip = zip_open(path.utf8().c_str(), 0, 'r');
-					
+					if (!zip) throw std::exception("failed to open plugin zip");
+
 					auto code = zip_entry_open(zip, "manifest.json");
-					if (code < 0) throw std::exception("manifest.json not found in plugin");
+					if (code < 0) {
+						zip_close(zip);
+						throw std::exception("manifest.json not found in plugin");
+					}
 
 					char* buf = nullptr;
 					size_t size = 0;
-					code = zip_entry_read(zip, (void**) & buf, &size);
-					if (code < 0) throw std::exception("manifest.json read error");
+					code = zip_entry_read(zip, (void**)&buf, &size);
 					zip_entry_close(zip);
 					zip_close(zip);
+					if (code < 0 || !buf) {
+						if (buf) free(buf);
+						throw std::exception("manifest.json read error");
+					}
 
 					const auto modManifest = nlohmann::json::parse(std::string(buf, size));
+					free(buf);
 					modManifest.get_to(manifest);
-					};
+				};
 
-				extractPlugin();
+				readManifest();
 				if (manifest.name == "PluginMarket") {
 					if (semver::version(manifest.version) < semver::version("0.7.2")) {
 						util::extractPluginMarket();
-						extractPlugin();
+						readManifest();
 					}
 				}
 
@@ -296,17 +320,39 @@ void PluginManager::extractPackedPlugins() {
 				}
 
 				if (manifest.manifest_version == 1) {
+					activeSlugs.insert(manifest.slug);
 					BNString realPath = datapath + L"/plugins_runtime/" + BNString(manifest.slug);
+					const fs::path realFsPath = static_cast<std::wstring>(realPath);
+					const fs::path stampPath = realFsPath / ".plugin.stamp";
+					const std::string currentStamp = computePluginStamp(file.path());
 
 					std::error_code ec;
-					if (fs::exists(realPath.utf8()) && manifest.native_plugin[0] == '\0')
-						fs::remove_all(realPath.utf8(), ec);
+					// Incremental extraction: skip if already extracted with identical .plugin size & mtime
+					if (!currentStamp.empty() &&
+						fs::exists(realFsPath / "manifest.json", ec) &&
+						fs::exists(stampPath, ec) &&
+						util::read_to_string(stampPath).utf8() == currentStamp) {
+						continue;
+					}
 
-					const auto code = zip_extract(path.utf8().c_str(), realPath.utf8().c_str(), nullptr, nullptr);
-					if (code != 0) throw std::exception(("unzip err code:" + std::to_string(code)).c_str());
+					if (fs::exists(realFsPath, ec) && isNativePluginLocked(realFsPath, manifest.native_plugin)) {
+						// Native DLL is currently loaded/locked by a running instance; keep existing intact runtime files.
+						util::write_file_text(realPath + L"/.plugin.path.meta",
+							pystring::slice(path, datapath.length()));
+					}
+					else {
+						if (fs::exists(realFsPath, ec))
+							fs::remove_all(realFsPath, ec);
 
-					util::write_file_text(realPath + L"/.plugin.path.meta",
-						pystring::slice(path, datapath.length()));
+						const auto code = zip_extract(path.utf8().c_str(), realPath.utf8().c_str(), nullptr, nullptr);
+						if (code != 0) throw std::exception(("unzip err code:" + std::to_string(code)).c_str());
+
+						util::write_file_text(realPath + L"/.plugin.path.meta",
+							pystring::slice(path, datapath.length()));
+						if (!currentStamp.empty()) {
+							util::write_file_text(realPath + L"/.plugin.stamp", currentStamp);
+						}
+					}
 				}
 				else {
 					throw std::exception("Unsupported manifest version.");
@@ -315,12 +361,36 @@ void PluginManager::extractPackedPlugins() {
 			catch (std::exception& e) {
 				std::cout << BNString::fromGBK(std::string("\n[BetterNCM] Plugin Loading Error: ") + (e.what())).utf8()
 					+ "\n";
-				fs::remove_all(datapath.utf8() + "/plugins_runtime/tmp");
+				std::error_code tmpEc;
+				fs::remove_all(datapath.utf8() + "/plugins_runtime/tmp", tmpEc);
 			}
 		}
 	}
 
-	fs::remove(datapath + L"/PLUGIN_EXTRACTING_LOCK.lock");
+	// Clean up stale/disabled runtime directories that are no longer in activeSlugs
+	std::error_code dirEc;
+	if (fs::exists(datapath + L"/plugins_runtime", dirEc)) {
+		for (auto file : fs::directory_iterator(datapath + L"/plugins_runtime", dirEc)) {
+			const std::string slugName = file.path().filename().string();
+			if (activeSlugs.count(slugName)) continue;
+
+			std::error_code ec;
+			try {
+				PluginManifest manifest;
+				auto modManifest = nlohmann::json::parse(util::read_to_string(file.path() / "manifest.json"));
+				modManifest.get_to(manifest);
+				if (!isNativePluginLocked(file.path(), manifest.native_plugin)) {
+					fs::remove_all(file.path(), ec);
+				}
+			}
+			catch (std::exception&) {
+				fs::remove_all(file.path(), ec);
+			}
+		}
+	}
+
+	std::error_code lockEc;
+	fs::remove(datapath + L"/PLUGIN_EXTRACTING_LOCK.lock", lockEc);
 }
 
 std::vector<std::shared_ptr<Plugin>> PluginManager::getDevPlugins()

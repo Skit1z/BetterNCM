@@ -303,10 +303,10 @@ semver::version util::getNCMExecutableVersion() {
 	DWORD verSize = GetFileVersionInfoSize((getNCMPath() + L"\\cloudmusic.exe").c_str(), &verHandle);
 
 	if (verSize != NULL) {
-		auto verData = new char[verSize];
+		std::vector<char> verData(verSize);
 
-		if (GetFileVersionInfo((getNCMPath() + L"\\cloudmusic.exe").c_str(), verHandle, verSize, verData)) {
-			if (VerQueryValue(verData, L"\\", (VOID FAR * FAR*) & lpBuffer, &size)) {
+		if (GetFileVersionInfo((getNCMPath() + L"\\cloudmusic.exe").c_str(), verHandle, verSize, verData.data())) {
+			if (VerQueryValue(verData.data(), L"\\", (VOID FAR * FAR*) & lpBuffer, &size)) {
 				if (size) {
 					auto verInfo = (VS_FIXEDFILEINFO*)lpBuffer;
 					if (verInfo->dwSignature == 0xfeef04bd) {
@@ -320,8 +320,8 @@ semver::version util::getNCMExecutableVersion() {
 				}
 			}
 		}
-		delete[] verData;
 	}
+	return semver::version{ 0, 0, 0 };
 }
 
 std::wstring util::wreplaceAll(std::wstring str, const std::wstring& from, const std::wstring& to) {

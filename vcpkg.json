@@ -2,9 +2,9 @@
     "name": "better-ncm",
     "description": "PC版网易云客户端插件管理器",
     "homepage": "https://microblock.cc/betterncm",
-    "license":"GPL-3.0-or-later",
-
+    "license": "GPL-3.0-or-later",
     "version-string": "latest",
+    "builtin-baseline": "3af1d1e60af2b2abf55760538cd607829029b07a",
     "dependencies": [
       "pystring",
       "cpp-httplib",
@@ -14,6 +14,6 @@
       "neargye-semver",
       "fltk"
     ],
-    "maintainers":["MicroBlock <microblock@qq.com>"],
-    "supports":"windows"
+    "maintainers": ["MicroBlock <microblock@qq.com>"],
+    "supports": "windows"
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "pch.h"
+#include <mutex>
 #include "EasyCEFHooks.h"
 #include "3rd/libcef/include/capi/cef_base_capi.h"
 #include "utils/Interprocess.hpp"
@@ -310,28 +311,54 @@ public:
 };
 
 std::map<_cef_resource_handler_t*, CefRequestMITMProcess> urlMap;
+std::mutex urlMapMutex;
 
 int CEF_CALLBACK hook_scheme_handler_read(struct _cef_resource_handler_t* self,
 	void* data_out,
 	int bytes_to_read,
 	int* bytes_read,
 	struct _cef_callback_t* callback) {
-	if (urlMap[self].dataFilled()) {
-		return urlMap[self].sendData(data_out, bytes_to_read, bytes_read);
+	std::string targetUrl;
+	{
+		std::lock_guard<std::mutex> lock(urlMapMutex);
+		auto it = urlMap.find(self);
+		if (it != urlMap.end()) {
+			if (it->second.dataFilled()) {
+				int res = it->second.sendData(data_out, bytes_to_read, bytes_read);
+				if (res == 0) {
+					urlMap.erase(it);
+				}
+				return res;
+			}
+			targetUrl = it->second.url;
+		}
 	}
 
-	auto tick = GetTickCount64();
-	auto processor = EasyCEFHooks::onHijackRequest(urlMap[self].url);
+	if (!targetUrl.empty()) {
+		auto tick = GetTickCount64();
+		auto processor = EasyCEFHooks::onHijackRequest(targetUrl);
 
-	if (processor) {
-		urlMap[self].fillData(self, callback);
-		urlMap[self].fillData(util::wstring_to_utf8(processor(urlMap[self].getDataStr())));
+		if (processor) {
+			CefRequestMITMProcess proc;
+			proc.url = targetUrl;
+			proc.fillData(self, callback);
+			proc.fillData(util::wstring_to_utf8(processor(proc.getDataStr())));
 
-		std::cout << "[ BetterNCM Hijack ]" << urlMap[self].url << " hijacked, time used: " << GetTickCount64() - tick
-			<< "ms\n";
-		if (urlMap[self].sendData(data_out, bytes_to_read, bytes_read))return 1;
-		urlMap.erase(self);
-		return 0;
+			std::cout << "[ BetterNCM Hijack ]" << targetUrl << " hijacked, time used: " << GetTickCount64() - tick
+				<< "ms\n";
+			int res = proc.sendData(data_out, bytes_to_read, bytes_read);
+			std::lock_guard<std::mutex> lock(urlMapMutex);
+			if (res) {
+				urlMap[self] = std::move(proc);
+				return 1;
+			}
+			urlMap.erase(self);
+			return 0;
+		}
+		else {
+			std::lock_guard<std::mutex> lock(urlMapMutex);
+			urlMap.erase(self);
+		}
 	}
 	return CAST_TO(origin_scheme_handler_read, hook_scheme_handler_read)(
 		self, data_out, bytes_to_read, bytes_read, callback);
@@ -346,28 +373,34 @@ _cef_resource_handler_t* CEF_CALLBACK hook_cef_scheme_handler_create(
 	struct _cef_request_t* request) {
 	_cef_resource_handler_t* ret = CAST_TO(origin_cef_scheme_handler_create, hook_cef_scheme_handler_create)(
 		self, browser, frame, scheme_name, request);
-	CefString url = util::cefFromCEFUserFreeTakeOwnership(request->get_url(request));
-	urlMap[ret] = CefRequestMITMProcess{
-			url.ToString()
-	};
+	if (ret) {
+		CefString url = util::cefFromCEFUserFreeTakeOwnership(request->get_url(request));
+		{
+			std::lock_guard<std::mutex> lock(urlMapMutex);
+			urlMap[ret] = CefRequestMITMProcess{
+					url.ToString()
+			};
+		}
 
-	origin_scheme_handler_read = ret->read_response;
-	ret->read_response = hook_scheme_handler_read;
+		origin_scheme_handler_read = ret->read_response;
+		ret->read_response = hook_scheme_handler_read;
+	}
 	return ret;
 }
 
 
 void CefRequestMITMProcess::fillData(_cef_resource_handler_t* self, _cef_callback_t* callback) {
 	if (data.size())return;
-	auto bytes_read = new int(0);
-	auto outdata = new char[bytesPerTime];
+	int bytes_read = 0;
+	std::vector<char> outdata(bytesPerTime);
 	_cef_callback_t a{};
 	while (CAST_TO(origin_scheme_handler_read, hook_scheme_handler_read)
-		(self, outdata, bytesPerTime - 1, bytes_read, &a)) {
-		data.insert(data.end(), outdata, outdata + (*bytes_read));
-		datasize += *bytes_read;
-
-		*bytes_read = 0;
+		(self, outdata.data(), bytesPerTime - 1, &bytes_read, &a)) {
+		if (bytes_read > 0) {
+			data.insert(data.end(), outdata.data(), outdata.data() + bytes_read);
+			datasize += bytes_read;
+		}
+		bytes_read = 0;
 	}
 }
 

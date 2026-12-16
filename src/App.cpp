@@ -57,13 +57,14 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				path = datapath + L"/" + path;
 			}
 
 			vector<string> paths;
 
-			for (const auto& entry : fs::directory_iterator(static_cast<wstring>(path)))
+			std::error_code dirEc;
+			for (const auto& entry : fs::directory_iterator(static_cast<wstring>(path), dirEc))
 				paths.push_back(BNString(entry.path().wstring()).utf8());
 
 			res.set_content(static_cast<nlohmann::json>(paths).dump(), "application/json");
@@ -76,7 +77,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				path = datapath + L"/" + path;
 			}
 
@@ -94,7 +95,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString file_path = req.get_param_value("path");
 
-			if (file_path[1] != ':') {
+			if (file_path.length() < 2 || file_path[1] != ':') {
 				file_path = datapath + L"/" + file_path;
 			}
 
@@ -113,7 +114,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString file_path = req.get_param_value("path");
 
-			if (file_path[1] != ':') {
+			if (file_path.length() < 2 || file_path[1] != ':') {
 				file_path = datapath + L"/" + file_path;
 			}
 
@@ -163,7 +164,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString file_path = req.get_param_value("path");
 
-			if (file_path[1] != ':') {
+			if (file_path.length() < 2 || file_path[1] != ':') {
 				file_path = datapath + L"/" + file_path;
 			}
 
@@ -182,11 +183,11 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString dest = req.get_param_value("dest");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				path = datapath + L"/" + path;
 			}
 
-			if (dest[1] != ':') {
+			if (dest.length() < 2 || dest[1] != ':') {
 				dest = datapath + L"/" + dest;
 			}
 
@@ -203,15 +204,16 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString dest = req.get_param_value("dest");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				path = datapath + L"/" + path;
 			}
 
-			if (dest[1] != ':') {
+			if (dest.length() < 2 || dest[1] != ':') {
 				dest = datapath + L"/" + dest;
 			}
 
-			fs::rename(static_cast<wstring>(path), static_cast<wstring>(dest));
+			std::error_code ec;
+			fs::rename(static_cast<wstring>(path), static_cast<wstring>(dest), ec);
 
 			res.set_content("ok", "text/plain");
 		});
@@ -224,12 +226,14 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
-				fs::create_directories(datapath + L"/" + path);
+			if (path.length() < 2 || path[1] != ':') {
+				std::error_code ec;
+				fs::create_directories(datapath + L"/" + path, ec);
 				res.status = 200;
 			}
 			else {
-				fs::create_directories(static_cast<wstring>(path));
+				std::error_code ec;
+				fs::create_directories(static_cast<wstring>(path), ec);
 				res.status = 200;
 			}
 		});
@@ -241,7 +245,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				res.set_content(fs::exists(datapath + L"/" + path) ? "true" : "false", "text/plain");
 			}
 			else {
@@ -256,7 +260,7 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			std::string path = req.get_param_value("path");
 
-			if (path[1] != ':') {
+			if (path.length() < 2 || path[1] != ':') {
 				write_file_text_utf8(datapath.utf8() + "/" + path, req.body);
 				res.status = 200;
 			}
@@ -273,15 +277,15 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
-				auto file = req.get_file_value("file");
+			if (path.length() < 2 || path[1] != ':') {
+				auto file = req.form.get_file("file");
 				ofstream ofs(datapath + L"/" + path, ios::binary);
 				ofs << file.content;
 
 				res.status = 200;
 			}
 			else {
-				auto file = req.get_file_value("file");
+				auto file = req.form.get_file("file");
 				ofstream ofs(path, ios::binary);
 				ofs << file.content;
 
@@ -296,12 +300,14 @@ std::thread* App::create_server(const std::string& apiKey) {
 
 			BNString path = req.get_param_value("path");
 
-			if (path[1] != ':') {
-				fs::remove_all(datapath + L"/" + path);
+			if (path.length() < 2 || path[1] != ':') {
+				std::error_code ec;
+				fs::remove_all(datapath + L"/" + path, ec);
 				res.status = 200;
 			}
 			else {
-				fs::remove_all(static_cast<wstring>(path));
+				std::error_code ec;
+				fs::remove_all(static_cast<wstring>(path), ec);
 				res.status = 200;
 			}
 		});
@@ -720,13 +726,22 @@ betterncm.utils.waitForElement('.g-sd').then(ele=>{
 }
 
 App::~App() {
-	HANDLE hThread = server_thread->native_handle();
-	if (WaitForSingleObject(hThread, 4000) == WAIT_TIMEOUT)
-		TerminateThread(hThread, 0);
-	server_thread->detach();
-	delete server_thread;
+	if (httpServer) {
+		httpServer->stop();
+	}
+	if (server_thread) {
+		if (server_thread->joinable()) {
+			HANDLE hThread = server_thread->native_handle();
+			if (WaitForSingleObject(hThread, 2000) == WAIT_TIMEOUT) {
+				TerminateThread(hThread, 0);
+				server_thread->detach();
+			} else {
+				server_thread->join();
+			}
+		}
+		delete server_thread;
+		server_thread = nullptr;
+	}
+	delete httpServer;
 	httpServer = nullptr;
-
-	if (fs::exists(datapath.utf8() + "/plugins_runtime"))
-		fs::remove_all(datapath.utf8() + "/plugins_runtime");
 }
