@@ -78,7 +78,7 @@ fn get_adapted_betterncm_version(
     if let Some(ncm) = ncm {
         use serde_json::Value;
         let releases = tinyget::get(
-            "https://raw.githubusercontent.com/Skit1z/chromatic/fix-1.3.4/installer_releases.json",
+            "https://raw.githubusercontent.com/Skit1z/BetterNCM/fix-1.3.4/installer_releases.json",
         )
         .with_header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
         .send()?;
