@@ -56,3 +56,7 @@ enc_temp_folder
 vcpkg_installed/
 vcpkg_installed_86/
 overlay-ports/
+
+installer/target/
+
+x64/
