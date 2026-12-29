@@ -2,6 +2,9 @@ import BetterNCM from "./betterncm-api";
 import { initPluginManager, onPluginLoaded } from "./plugin-manager";
 import { betterncmFetch } from "./betterncm-api/base";
 import { NCMPlugin, NCMInjectPlugin } from "./plugin";
+import { installChannelMultiplexer } from "./channel-multiplexer";
+
+installChannelMultiplexer();
 
 export let loadedPlugins: typeof window.loadedPlugins = {};
 
@@ -333,6 +336,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 	} else {
 		localStorage.setItem(SAFE_MODE_KEY, "true");
 	}
+
+	installChannelMultiplexer();
 
 	try {
 		await Promise.race([
